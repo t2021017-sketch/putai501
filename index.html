@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>學生離開時間同步系統（兼容 Firebase / 本地備援）</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; background: #f7f7f7; }
+    h1 { text-align: center; }
+    .container { max-width: 720px; margin: auto; background: white; padding: 20px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
+    label { font-weight: bold; }
+    input, select, button { width: 100%; padding: 10px; margin-top: 10px; border-radius: 6px; border: 1px solid #ccc; font-size: 16px; }
+    button { background: #007bff; color: white; cursor: pointer; }
+    button:hover { background: #0056c7; }
+    table { width: 100%; margin-top: 20px; border-collapse: collapse; }
+    th, td { padding: 10px; border-bottom: 1px solid #ddd; }
+    th { background: #eee; }
+    .danger { background: #d9534f; border: none; margin-top: 20px; }
+    .note { font-size: 0.9rem; color: #555; margin-top:8px }
+    .status { margin-top:8px; font-weight:bold }
+  </style>
+</head>
+<body>
+  <h1>學生離開時間同步系統（Firebase / 本地備援）</h1>
+  <div class="container">
+
+    <div class="note">提示：如果使用 Firebase，請先在程式中填入你的 Firebase 設定（見下方註解）。若未填寫或 SDK 載入失敗，系統會自動使用本機 <code>localStorage</code> 做暫存（仍可多人跨頁同步需搭配 Firebase）。</div>
+
+    <label>選擇學生（1~31）</label>
+    <select id="studentSelect"></select>
+
+    <label>離開時間</label>
+    <input type="datetime-local" id="leaveTime" />
+
+    <button id="saveBtn">紀錄離開時間</button>
+
+    <table>
+      <thead>
+        <tr>
+          <th>學生</th>
+          <th>離開時間</th>
+        </tr>
+      </thead>
+      <tbody id="recordTable"></tbody>
+    </table>
+
+    <button id="clearAllBtn" class="danger">全部清除離開時間</button>
+    <div class="status" id="statusLine">同步狀態：尚未連線 Firebase（使用本機暫存）</div>
+
+  </div>
+
+  <!-- 使用 compat 版本的 Firebase SDK（可以使用 window.firebase 全域物件） -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+  <script>
+    // ---------- 配置區：請將下列值換成你自己的 Firebase 設定（若不使用 Firebase 可留空） ----------
+    const FIREBASE_CONFIG = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      databaseURL: "https://YOUR_PROJECT.firebaseio.com",
+      projectId: "YOUR_PROJECT",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+      messagingSenderId: "XXXX",
+      appId: "XXXX"
+    };
+    // ----------------------------------------------------------------------------------------------
+
+    // 變數
+    let usingFirebase = false;
+    let firebaseDBRef = null; // db reference if firebase available
+
+    document.addEventListener('DOMContentLoaded', () => {
+      // 初始化學生下拉選單
+      const studentSelect = document.getElementById('studentSelect');
+      for (let i = 1; i <= 31; i++) {
+        const option = document.createElement('option');
+        option.value = i;
+        option.textContent = `學生 ${i}`;
+        studentSelect.appendChild(option);
+      }
+
+      // 綁定按鈕
+      document.getElementById('saveBtn').addEventListener('click', saveRecord);
+      document.getElementById('clearAllBtn').addEventListener('click', clearAll);
+
+      // 嘗試初始化 Firebase（若 SDK 正確載入且有填寫 config）
+      tryInitFirebase();
+
+      // 如果 firebase 可用，會透過 onValue 監聽資料；否則使用 localStorage 與 storage 事件
+      if (!usingFirebase) {
+        // 本地監聽 storage 事件（跨分頁同步）
+        window.addEventListener('storage', (ev) => {
+          if (ev.key === 'records') renderTable();
+        });
+      }
+
+      renderTable();
+    });
+
+    function tryInitFirebase(){
+      const statusLine = document.getElementById('statusLine');
+      // 檢查是否有填寫 config
+      const cfg = FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.databaseURL;
+      if (!cfg) {
+        statusLine.textContent = '同步狀態：未設定 Firebase（使用本機 localStorage）';
+        usingFirebase = false;
+        return;
+      }
+
+      // 檢查 SDK 是否加載並提供 window.firebase
+      if (typeof window.firebase === 'undefined') {
+        statusLine.textContent = '同步狀態：Firebase SDK 未載入或不支援（使用本機 localStorage）';
+        usingFirebase = false;
+        return;
+      }
+
+      try {
+        // 初始化（若已初始化過會重複初始化導致錯誤，因此先檢查）
+        if (!window.firebase.apps || window.firebase.apps.length === 0) {
+          window.firebase.initializeApp(FIREBASE_CONFIG);
+        }
+        const database = window.firebase.database();
+        firebaseDBRef = database.ref('records');
+        usingFirebase = true;
+        statusLine.textContent = '同步狀態：已連線 Firebase，資料將雲端同步';
+
+        // 監聽 Firebase 實時資料
+        firebaseDBRef.on('value', snapshot => {
+          const data = snapshot.val() || {};
+          // 將資料也寫入 localStorage 作為本機備援（方便離線時顯示）
+          localStorage.setItem('records', JSON.stringify(data));
+          renderTable(data);
+        });
+      } catch (err) {
+        console.error('Firebase init error:', err);
+        statusLine.textContent = '同步狀態：Firebase 初始化失敗（使用本機 localStorage）';
+        usingFirebase = false;
+      }
+    }
+
+    // 儲存紀錄（會自動選擇 Firebase 或 localStorage）
+    function saveRecord(){
+      const student = document.getElementById('studentSelect').value;
+      const time = document.getElementById('leaveTime').value;
+      if (!time) { alert('請輸入離開時間！'); return; }
+
+      if (usingFirebase && firebaseDBRef) {
+        const updates = {};
+        updates[student] = time;
+        firebaseDBRef.update(updates).catch(err => console.error('firebase write err', err));
+      } else {
+        const records = JSON.parse(localStorage.getItem('records') || '{}');
+        records[student] = time;
+        localStorage.setItem('records', JSON.stringify(records));
+        // 觸發 storage 事件需在另一個分頁執行；在同頁面直接 render
+        renderTable();
+      }
+    }
+
+    // 全部清除
+    function clearAll(){
+      if (!confirm('確定要全部清除嗎？')) return;
+      if (usingFirebase && firebaseDBRef) {
+        // 將 records 設為空物件
+        firebaseDBRef.set({}).catch(err => console.error('firebase clear err', err));
+      } else {
+        localStorage.removeItem('records');
+        renderTable();
+      }
+    }
+
+    // 渲染表格（如果有 data 參數，優先使用；否則從 localStorage 讀取）
+    function renderTable(data){
+      let records = data;
+      if (!records) {
+        try { records = JSON.parse(localStorage.getItem('records') || '{}'); } catch(e){ records = {}; }
+      }
+      const tbody = document.getElementById('recordTable');
+      tbody.innerHTML = '';
+      for (let i = 1; i <= 31; i++) {
+        const tr = document.createElement('tr');
+        const val = records[i] || '--';
+        tr.innerHTML = `<td>學生 ${i}</td><td>${val}</td>`;
+        tbody.appendChild(tr);
+      }
+    }
+  </script>
+</body>
+</html>
